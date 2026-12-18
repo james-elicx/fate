@@ -454,6 +454,64 @@ test('keeps every alias when each live alias group appends the same list node', 
   dispose();
 });
 
+test('keeps a related refetch locator when another live alias group updates the record', async () => {
+  type Author = { __typename: 'Author'; id: string; name: string; slug: string };
+  type Post = { __typename: 'Post'; author: Author; id: string };
+  const Names = view<Post>()({
+    author: {
+      en: alias('name', { args: { locale: 'en' } }),
+      ja: alias('name', { args: { locale: 'ja' } }),
+    },
+    id: true,
+  });
+  const subscribeById = vi.fn<NonNullable<Transport['subscribeById']>>(() => vi.fn());
+  const subscribeConnection = vi.fn<NonNullable<Transport['subscribeConnection']>>(() => vi.fn());
+  const client = createClient({
+    roots: {},
+    transport: { fetchById: vi.fn(), fetchQuery: vi.fn(), subscribeById, subscribeConnection },
+    types: [
+      { fields: { author: { type: 'Author' } }, type: 'Post' },
+      { refetch: { args: { slug: { field: 'slug' } }, root: 'author' }, type: 'Author' },
+    ],
+  });
+  const ref = client.ref('Post', 'p1', Names);
+  const disposeView = client.subscribeLiveView(Names, client.liveViewRef(Names, ref)!);
+  const disposeList = client.subscribeLiveListView(Names, {
+    field: 'posts',
+    key: 'posts',
+    owner: 'posts',
+    procedure: 'posts',
+    root: true,
+    type: 'Post',
+  });
+  expect(subscribeById.mock.calls.map(([, , select]) => [...select])).toEqual([
+    ['author.name', 'id', 'author.slug'],
+    ['author.name'],
+  ]);
+
+  const [english, japanese] = subscribeById.mock.calls.map(([, , , , handlers]) => handlers);
+  english!.onData({ author: { id: 'a1', name: 'Ada', slug: 'ada' }, id: 'p1' });
+  japanese!.onData({ author: { id: 'a1', name: 'エイダ' }, id: 'p1' });
+  expect(client.store.read('Author:a1')).toMatchObject({ slug: 'ada' });
+
+  const [englishList, japaneseList] = subscribeConnection.mock.calls.map(
+    ([, , , , , handlers]) => handlers,
+  );
+  for (const [handlers, author] of [
+    [englishList, { id: 'a2', name: 'Grace', slug: 'grace' }],
+    [japaneseList, { id: 'a2', name: 'グレース' }],
+  ] as const) {
+    handlers!.onEvent({
+      edge: { cursor: 'p2', node: { author, id: 'p2' } },
+      nodeType: 'Post',
+      type: 'appendEdge',
+    });
+  }
+  expect(client.store.read('Author:a2')).toMatchObject({ slug: 'grace' });
+  disposeView();
+  disposeList();
+});
+
 test('retains scalar result types with aliased arguments and rejects nested alias typos', () => {
   const Scalar = view<User>()({ title: alias('name', { args: { locale: 'en' } }) });
   expectTypeOf<ViewData<User, SelectionOf<typeof Scalar>>['title']>().toEqualTypeOf<string>();

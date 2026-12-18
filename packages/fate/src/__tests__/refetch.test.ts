@@ -672,3 +672,23 @@ test('keeps inline nested locator fields cached and masked', async () => {
   expect(snapshot.data.friends[0]).not.toHaveProperty('username');
   expect(fetch).toHaveBeenCalledTimes(1);
 });
+
+test('a partial write keeps the locator of a related record it does not include', () => {
+  const client = createClient({
+    transport: { fetchById: async () => [], fetchQuery: vi.fn() },
+    types: [
+      { fields: { friends: { array: true, listOf: 'User' } }, refetch: recipe, type: 'User' },
+    ],
+  });
+  client.write(
+    'User',
+    { friends: [{ bio: 'Old', id: '2', username: 'friend' }], id: '1', username: 'owner' },
+    new Set(['friends.bio', 'friends.id', 'id']),
+  );
+  client.write(
+    'User',
+    { friends: [{ bio: 'New', id: '2' }], id: '1', username: 'owner' },
+    new Set(['friends.bio', 'friends.id', 'id']),
+  );
+  expect(client.store.read('User:2')).toMatchObject({ bio: 'New', username: 'friend' });
+});
