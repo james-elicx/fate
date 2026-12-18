@@ -11,6 +11,7 @@ import { mutation } from '../mutation.ts';
 import { createPersistence } from '../persistence.ts';
 import type { RefetchConfig } from '../refetch.ts';
 import { clientRoot } from '../root.ts';
+import { getSelectionPlan } from '../selection.ts';
 import { memo, dataView, field } from '../server/dataView.ts';
 import type { Transport } from '../transport.ts';
 import { ConnectionTag, type ConnectionMetadata } from '../types.ts';
@@ -680,15 +681,51 @@ test('a partial write keeps the locator of a related record it does not include'
       { fields: { friends: { array: true, listOf: 'User' } }, refetch: recipe, type: 'User' },
     ],
   });
+  const select = new Set(['friends.bio', 'friends.id', 'id']);
   client.write(
     'User',
     { friends: [{ bio: 'Old', id: '2', username: 'friend' }], id: '1', username: 'owner' },
-    new Set(['friends.bio', 'friends.id', 'id']),
+    select,
   );
+  client.write('User', { friends: [{ bio: 'New', id: '2' }], id: '1', username: 'owner' }, select);
+  expect(client.store.read('User:2')).toMatchObject({ bio: 'New', username: 'friend' });
+
+  client.write(
+    'User',
+    { friends: [{ bio: 'New', id: '2', username: 'renamed' }], id: '1', username: 'owner' },
+    select,
+  );
+  expect(client.store.read('User:2')?.username).toBe('renamed');
+
   client.write(
     'User',
     { friends: [{ bio: 'New', id: '2' }], id: '1', username: 'owner' },
-    new Set(['friends.bio', 'friends.id', 'id']),
+    new Set([...select, 'friends.username']),
   );
-  expect(client.store.read('User:2')).toMatchObject({ bio: 'New', username: 'friend' });
+  expect(client.store.read('User:2')?.username).toBeUndefined();
+});
+
+test('an optimistic write with an uncached related record does not fetch its locator', async () => {
+  type Post = { __typename: 'Post'; author: User; id: string; title: string };
+  const fetchById = vi.fn(async () => []);
+  const client = createClient({
+    transport: { fetchById, fetchQuery: vi.fn() },
+    types: [
+      { fields: { author: { type: 'User' } }, type: 'Post' },
+      { refetch: recipe, type: 'User' },
+    ],
+  });
+  const Draft = view<Post>()({ author: { bio: true }, id: true, title: true });
+  const plan = getSelectionPlan(Draft, null);
+  client.store.optimisticUpdate(() =>
+    client.write(
+      'Post',
+      { author: { bio: 'Me', id: 'me' }, id: 'optimistic:1', title: 'Draft' },
+      plan.paths,
+      plan,
+    ),
+  );
+  const { data } = await client.readView(Draft, client.ref('Post', 'optimistic:1', Draft));
+  expect(data).toMatchObject({ author: { bio: 'Me' }, title: 'Draft' });
+  expect(fetchById).not.toHaveBeenCalled();
 });

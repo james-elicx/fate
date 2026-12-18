@@ -707,6 +707,10 @@ const reuseNormalizedField = (value: unknown, previous: unknown): unknown => {
   return value;
 };
 
+// Locators added for related records keep their coverage, but a response that
+// omits them must not clear the cached value.
+const inheritedLocators = new WeakMap<ReadonlySet<string>, Set<string>>();
+
 const groupSelectionByPrefix = (select: ReadonlySet<string>): ReadonlyMap<string, Set<string>> => {
   if (select.size === 0) {
     return new Map();
@@ -8079,13 +8083,29 @@ export class FateClient<
     }
     const result: AnyRecord = {};
     let replacedPaths: Set<string> | undefined;
+    const inherited = inheritedLocators.get(select);
     let normalized = selections.get(select)?.get(type);
     if (!normalized) {
       const expanded = expandRefetchSelection(this.types, type, select);
       const paths = expanded === select ? select : new Set(expanded);
+      const children = groupSelectionByPrefix(paths);
+      if (paths !== select || inherited) {
+        for (const [prefix, childPaths] of children) {
+          for (const path of childPaths) {
+            const fullPath = `${prefix}.${path}`;
+            if (!select.has(fullPath) || inherited?.has(fullPath)) {
+              let locators = inheritedLocators.get(childPaths);
+              if (!locators) {
+                locators = new Set();
+                inheritedLocators.set(childPaths, locators);
+              }
+              locators.add(path);
+            }
+          }
+        }
+      }
       normalized = {
-        // Related records add their own locators only when the response carries them.
-        children: groupSelectionByPrefix(select),
+        children,
         coverage: new Map(),
         embedded: new Map(),
         fields: new Map(),
@@ -8559,8 +8579,9 @@ export class FateClient<
         // JSON omits selected undefined fields. Clear any previous value.
         const previous = this.store.read(entityId);
         if (
-          snapshot ||
-          (previous && Object.hasOwn(previous, storageKey) && previous[storageKey] !== undefined)
+          !inherited?.has(path) &&
+          (snapshot ||
+            (previous && Object.hasOwn(previous, storageKey) && previous[storageKey] !== undefined))
         ) {
           setRecordValue(result, storageKey, undefined);
           (replacedPaths ??= new Set()).add(storageKey);
